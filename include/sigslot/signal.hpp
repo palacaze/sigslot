@@ -1246,23 +1246,17 @@ private:
  */
 template <typename Lockable, typename... T>
 class signal_base final : public detail::cleanable {
-    template <typename L>
-    using is_thread_safe = std::integral_constant<bool, !std::is_same<L, detail::null_mutex>::value>;
-
-    template <typename U, typename L>
-    using cow_type = std::conditional_t<is_thread_safe<L>::value,
-                                        detail::copy_on_write<U>, U>;
-
-    template <typename U, typename L>
-    using cow_copy_type = std::conditional_t<is_thread_safe<L>::value,
-                                             detail::copy_on_write<U>, const U&>;
-
     using lock_type = std::unique_lock<Lockable>;
     using slot_base = detail::slot_base<T...>;
     using slot_ptr = detail::slot_ptr<T...>;
     using slots_type = std::vector<slot_ptr>;
     struct group_type { slots_type slts; group_id gid; };
     using list_type = std::vector<group_type>;  // kept ordered by ascending gid
+
+    // The slot list is copy on write for every locking policy: an emission
+    // iterates over, and keeps alive, the slots of the list it started with,
+    // even if slots get connected or disconnected during the emission.
+    using cow_list_type = detail::copy_on_write<list_type>;
 
 public:
     using arg_list = trait::typelist<T...>;
@@ -1314,8 +1308,8 @@ public:
         }
 
         // Reference to the slots to execute them out of the lock
-        // a copy may occur if another thread writes to it.
-        cow_copy_type<list_type, Lockable> ref = slots_reference();
+        // a copy may occur if another thread or a slot writes to it.
+        cow_list_type ref = slots_reference();
 
         for (const auto &group : detail::cow_read(ref)) {
             for (const auto &s : group.slts) {
@@ -1695,7 +1689,7 @@ public:
      * Safety: thread safe
      */
     size_t slot_count() noexcept {
-        cow_copy_type<list_type, Lockable> ref = slots_reference();
+        cow_list_type ref = slots_reference();
         size_t count = 0;
         for (const auto &g : detail::cow_read(ref)) {
             count += g.slts.size();
@@ -1731,7 +1725,7 @@ protected:
 
 private:
     // used to get a reference to the slots for reading
-    inline cow_copy_type<list_type, Lockable> slots_reference() const {
+    inline cow_list_type slots_reference() const {
         lock_type lock(m_mutex);
         return m_slots;
     }
@@ -1798,7 +1792,7 @@ private:
 
 private:
     mutable Lockable m_mutex;
-    cow_type<list_type, Lockable> m_slots;
+    cow_list_type m_slots;
     std::atomic<bool> m_block;
 };
 
@@ -1829,6 +1823,8 @@ connection connect(signal_base<Lockable1, T1...> &sig1,
 /**
  * Specialization of signal_base to be used in single threaded contexts.
  * Slot connection, disconnection and signal emission are not thread-safe.
+ * Recursive signal emission, as well as connection and disconnection of slots
+ * from within a slot, are supported.
  * The performance improvement over the thread-safe variant is not impressive,
  * so this is not very useful.
  */
