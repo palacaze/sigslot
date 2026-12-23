@@ -25,7 +25,24 @@ template <typename T, template <typename...> class SIG_T>
 void test_observer() {
     SIG_T<int &> sig;
 
-    // Automatic disconnect via observer inheritance
+    // Automatic disconnect via observer inheritance (callable)
+    {
+        T p1;
+        sig.connect([&p1](int&){}, &p1);
+        assert(sig.slot_count() == 1);
+
+        {
+            T p2;
+            sig.connect([&p2](int&){}, &p2);
+            assert(sig.slot_count() == 2);
+        }
+
+        assert(sig.slot_count() == 1);
+    }
+
+    assert(sig.slot_count() == 0);
+
+    // Automatic disconnect via observer inheritance (member function)
     {
         T p1;
         sig.connect(&T::f1, &p1);
